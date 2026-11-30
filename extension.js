@@ -34,6 +34,7 @@ function getPatchConfig() {
     overrideWindow: cfg.get('overrideWindow', 0),
     showTokenCounts: cfg.get('showTokenCounts', true),
     showBeforeFirstReply: cfg.get('showBeforeFirstReply', true),
+    optimizeLongSessionResize: cfg.get('optimizeLongSessionResize', false),
     fallback: readClaudeUserSettings(),
   };
 }
@@ -116,7 +117,7 @@ function activate(context) {
         try {
           if (config.enabled) {
             const res = applyPatchToDir(dir, config);
-            log(`${res.status}: ${res.jsPath}`);
+            log(`${res.status}: ${res.jsPath}${res.cssChanged ? ` + ${res.cssPath}` : ''}`);
             if (res.status === 'patched') anyChanged = true;
           } else {
             const res = removePatchFromDir(dir);
@@ -236,14 +237,21 @@ function activate(context) {
       }
       const statuses = dirs.map((d) => {
         const s = getPatchStatus(d);
-        return `${path.basename(d)}: ${s.patched ? `patched v${s.version}` : 'unpatched'}${s.hasKatex ? ' (+KaTeX)' : ''}`;
+        const extras = [s.hasKatex ? '+KaTeX' : '', s.cssPatched ? '+ResizePerfCSS' : '']
+          .filter(Boolean)
+          .join(' ');
+        return `${path.basename(d)}: ${s.patched ? `patched v${s.version}` : 'unpatched'}${extras ? ` (${extras})` : ''}`;
       });
       const detectedWin =
         cfg.get('overrideWindow', 0) ||
         settings.envAutoCompactWindow ||
         settings.autoCompactWindow ||
         'model default';
-      const anyUnpatched = dirs.some((d) => !getPatchStatus(d).patched);
+      const wantCss = cfg.get('optimizeLongSessionResize', false);
+      const anyUnpatched = dirs.some((d) => {
+        const s = getPatchStatus(d);
+        return !s.patched || (wantCss && !s.cssPatched);
+      });
       const buttons = anyUnpatched && cfg.get('enabled', true)
         ? ['Reapply Patch', 'Show Log']
         : ['Show Log'];

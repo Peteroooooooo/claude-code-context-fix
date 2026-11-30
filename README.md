@@ -44,6 +44,7 @@ Official Claude Code hides the ring until the first reply completes (`contextWin
 | `claudeCodeContextFix.overrideWindow` | `0` | Raw context window cap in tokens **before** the 33k deduction (`0` = auto-read from Claude settings). |
 | `claudeCodeContextFix.showTokenCounts` | `true` | Show `(used / limit)` and `Model max` in the hover tooltip. |
 | `claudeCodeContextFix.showBeforeFirstReply` | `true` | Show the `0 / limit` ring immediately on a new empty session when `claudeCode.contextUsageThreshold` is `0`. |
+| `claudeCodeContextFix.optimizeLongSessionResize` | `false` | Opt-in CSS `content-visibility: auto` isolation for off-screen turns/messages in `webview/index.css` to keep pane/sidebar resizing smooth in long sessions. |
 
 ## Safety & Coexistence
 

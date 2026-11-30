@@ -2,7 +2,7 @@
   "name": "claude-code-context-fix",
   "displayName": "Claude Code Context Window Fix",
   "description": "Fixes Claude Code VS Code extension's context usage ring to respect CLAUDE_CODE_AUTO_COMPACT_WINDOW / autoCompactWindow, show before first reply, and display exact token counts.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "publisher": "peteroooooooo",
   "license": "MIT",
   "repository": {
@@ -76,6 +76,12 @@
           "default": true,
           "scope": "application",
           "markdownDescription": "When `#claudeCode.contextUsageThreshold#` is `0`, show the ring immediately on a new empty session (`0 / limit`) instead of waiting for the first assistant reply."
+        },
+        "claudeCodeContextFix.optimizeLongSessionResize": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "markdownDescription": "Opt-in CSS `content-visibility: auto` isolation for off-screen conversation turns and messages in `webview/index.css`, preventing severe lag when resizing or dragging panes in long Claude Code sessions."
         }
       }
     }

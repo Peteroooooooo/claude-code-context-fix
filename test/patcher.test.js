@@ -7,12 +7,17 @@ const vm = require('node:vm');
 
 const {
   PATCH_VERSION,
+  CSS_PATCH_VERSION,
   parseTokenSize,
   parsePctOverride,
   readClaudeUserSettings,
   patchWebviewCode,
   unpatchWebviewCode,
+  patchWebviewCss,
+  unpatchWebviewCss,
+  resolveCssPerfClasses,
   getPatchVersion,
+  getCssPatchVersion,
   compareExtVersion,
   findClaudeCodeExtDirs,
   applyPatchToDir,
@@ -302,6 +307,101 @@ test('applyPatchToDir & removePatchFromDir work atomically in temp extension cop
     assert.equal(r3.status, 'restored');
     assert.equal(getPatchStatus(tmpDir).patched, false);
     assert.equal(fs.readFileSync(path.join(tmpDir, 'webview', 'index.js'), 'utf8'), baseline);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('patchWebviewCss resolves hashed classes dynamically and restores byte-for-byte', () => {
+  const sampleVariants = [
+    '.message_other1{color:red}.messagesContainer_XyZ99{display:flex}.turn_XyZ99{display:flex}.message_XyZ99{padding:8px}.stickyHeader_XyZ99{position:sticky}.highlightedMessage_XyZ99{opacity:1}',
+    '.messagesContainer_A1B2c3{display:flex}\r\n.turn_A1B2c3{display:flex}\r\n.message_A1B2c3{padding:8px}\r\n',
+    '.messagesContainer_07S1Yg{display:flex}.turn_07S1Yg{display:flex}.message_07S1Yg{padding:8px}\n',
+  ];
+
+  for (const css of sampleVariants) {
+    const cls = resolveCssPerfClasses(css);
+    assert.ok(cls.messagesContainer.startsWith('messagesContainer_'));
+    assert.ok(cls.turn.startsWith('turn_'));
+    assert.ok(cls.message.startsWith('message_'));
+    assert.ok(!cls.message.includes('other1'));
+
+    const patched = patchWebviewCss(css);
+    assert.equal(getCssPatchVersion(patched), CSS_PATCH_VERSION);
+    assert.ok(patched.includes('content-visibility: auto;'));
+    assert.ok(patched.includes(`.${cls.messagesContainer} > .${cls.turn}`));
+    assert.ok(patched.includes(`.${cls.messagesContainer} > .${cls.turn} > .${cls.message}`));
+
+    assert.equal(patchWebviewCss(patched), patched);
+
+    const { code: restored, changed } = unpatchWebviewCss(patched);
+    assert.equal(changed, true);
+    assert.equal(restored, css);
+  }
+
+  assert.throws(() => resolveCssPerfClasses('.foo{color:red}'), /Could not locate/);
+});
+
+test('real Claude Code webview/index.css (and katex-bak if present) patches and restores cleanly', (t) => {
+  if (!EXT_DIR || !fs.existsSync(path.join(EXT_DIR, 'webview', 'index.css'))) {
+    t.skip('Local anthropic.claude-code webview/index.css not found');
+    return;
+  }
+
+  const targets = [path.join(EXT_DIR, 'webview', 'index.css')];
+  const katexBak = path.join(EXT_DIR, 'webview', 'index.css.katex-bak');
+  if (fs.existsSync(katexBak)) targets.push(katexBak);
+
+  for (const target of targets) {
+    const onDisk = fs.readFileSync(target, 'utf8');
+    const { code: baseline } = unpatchWebviewCss(onDisk);
+    const patched = patchWebviewCss(baseline);
+    assert.equal(getCssPatchVersion(patched), CSS_PATCH_VERSION);
+    const { code: restored, changed } = unpatchWebviewCss(patched);
+    assert.equal(changed, true);
+    assert.equal(restored, baseline, `Byte-for-byte mismatch for ${path.basename(target)}`);
+  }
+});
+
+test('applyPatchToDir & removePatchFromDir toggle optimizeLongSessionResize cleanly', () => {
+  if (!EXT_DIR) return;
+  const realJs = path.join(EXT_DIR, 'webview', 'index.js');
+  const realCss = path.join(EXT_DIR, 'webview', 'index.css');
+  if (!fs.existsSync(realJs) || !fs.existsSync(realCss)) return;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-ctx-css-test-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'webview'));
+    const { code: baseJs } = unpatchWebviewCode(fs.readFileSync(realJs, 'utf8'));
+    const { code: baseCss } = unpatchWebviewCss(fs.readFileSync(realCss, 'utf8'));
+    fs.writeFileSync(path.join(tmpDir, 'webview', 'index.js'), baseJs, 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'webview', 'index.css'), baseCss, 'utf8');
+
+    const cfgBase = { fallback: readClaudeUserSettings(), showTokenCounts: true, optimizeLongSessionResize: false };
+    const r1 = applyPatchToDir(tmpDir, cfgBase);
+    assert.equal(r1.status, 'patched');
+    assert.equal(r1.jsChanged, true);
+    assert.equal(r1.cssChanged, false);
+    assert.equal(getPatchStatus(tmpDir).cssPatched, false);
+
+    const r2 = applyPatchToDir(tmpDir, { ...cfgBase, optimizeLongSessionResize: true });
+    assert.equal(r2.status, 'patched');
+    assert.equal(r2.jsChanged, false);
+    assert.equal(r2.cssChanged, true);
+    assert.equal(getPatchStatus(tmpDir).cssPatched, true);
+
+    const r3 = applyPatchToDir(tmpDir, cfgBase);
+    assert.equal(r3.status, 'patched');
+    assert.equal(r3.jsChanged, false);
+    assert.equal(r3.cssChanged, true);
+    assert.equal(getPatchStatus(tmpDir).cssPatched, false);
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'webview', 'index.css'), 'utf8'), baseCss);
+
+    applyPatchToDir(tmpDir, { ...cfgBase, optimizeLongSessionResize: true });
+    const r4 = removePatchFromDir(tmpDir);
+    assert.equal(r4.status, 'restored');
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'webview', 'index.js'), 'utf8'), baseJs);
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'webview', 'index.css'), 'utf8'), baseCss);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
