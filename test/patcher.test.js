@@ -254,6 +254,61 @@ test('patches arrow-function components with rest props and trailing commas', ()
   );
 });
 
+test('patches 2.1.333 e7t format with onShowContextUsage conditional aria-label spread', () => {
+  const bundle333 =
+    'function wDe({usedTokens:e,contextWindow:t,threshold:n,onCompact:o,onShowContextUsage:r,buttonClassName:a}){let i=t>0?Math.min(e/t*100,100):0;if(t===0||i<=n)return null;return d(e7t,{percentageUsed:i,onCompact:o,...{onShowContextUsage:r},buttonClassName:a})}' +
+    'function e7t({percentageUsed:e,onCompact:t,onShowContextUsage:n,buttonClassName:o}){let[r,a]=A(!1),[i,s]=A(!1),l=100-e;return h("div",{className:Dd.host,children:[d("button",{type:"button",className:`${PQ.usage} ${o??""}`,"aria-label":`${Math.round(e)}% context used, click to compact`,onClick:()=>{s(!1),t()},...n?{"aria-label":`${Math.round(e)}% context used, see usage or compact`,"aria-haspopup":"dialog",onClick:(c)=>{s(!1),a(!1);let u=c.currentTarget,p=c.detail===0||u.matches(":focus-visible");n(p?u:void 0)}}:void 0,onMouseEnter:()=>a(!0),onMouseLeave:()=>a(!1),onFocus:(c)=>s(c.currentTarget.matches(":focus-visible")),onBlur:()=>s(!1),onKeyDown:(c)=>{if(c.key==="Escape"&&i)c.preventDefault(),s(!1),a(!1)},children:d(hDe,{percentage:e,className:PQ.pie})}),(r||i)&&d(I0,{text:`${Math.round(l)}% of context remaining until auto-compact.`,hint:r?"Click to compact now.":"Press Enter to compact now.",...n?{hint:r?"Click to see usage or compact.":"Press Enter to see usage or compact."}:void 0})]})}' +
+    'var __callResult=d(wDe,{usedTokens:e.usageData.value.totalTokens,contextWindow:e.contextGaugeFull.value,threshold:t,onCompact:p,...{onShowContextUsage:f},buttonClassName:Kn.usageButtonV2});';
+
+  const patched = patchWebviewCode(bundle333, { showTokenCounts: true, showBeforeFirstReply: true });
+  const { code: restored, changed } = unpatchWebviewCode(patched);
+  assert.equal(changed, true);
+  assert.equal(restored, bundle333);
+
+  const runWith = (onShowContextUsage) => {
+    const sb = {
+      globalThis: null,
+      d: (comp, props) => (typeof comp === 'function' ? comp(props) : { comp, props }),
+      h: (tag, props) => ({ tag, props }),
+      A: () => [true, () => {}],
+      Dd: { host: 'host_cls' },
+      PQ: { usage: 'usage_cls', pie: 'pie_cls' },
+      hDe: 'PIE',
+      I0: 'TOOLTIP',
+      Kn: { usageButtonV2: 'btn_v2' },
+      e: {
+        usageData: { value: { totalTokens: 28648, contextWindow: 1000000, maxOutputTokens: 64000 } },
+        contextGaugeFull: { value: 317000 },
+        currentMainLoopModel: { value: 'claude-sonnet-5[1m]' },
+        config: { value: { claudeSettings: { effective: { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '350000' } } } } },
+      },
+      t: 0,
+      p: () => {},
+      f: onShowContextUsage,
+      __callResult: undefined,
+    };
+    sb.globalThis = sb;
+    vm.runInNewContext(patched, sb);
+    return sb.__callResult;
+  };
+
+  const rWithUsage = runWith(() => {});
+  assert.equal(
+    rWithUsage.props.children[0].props['aria-label'],
+    '9% context used (28.6k / 317k), see usage or compact'
+  );
+  assert.equal(
+    rWithUsage.props.children[1].props.text,
+    '91% of context remaining until auto-compact. (28.6k / 317k) · Model max 967k'
+  );
+
+  const rWithoutUsage = runWith(undefined);
+  assert.equal(
+    rWithoutUsage.props.children[0].props['aria-label'],
+    '9% context used (28.6k / 317k), click to compact'
+  );
+});
+
 test('real Claude Code webview/index.js (and katex-bak if present) patches, validates, and restores cleanly', (t) => {
   if (!EXT_DIR || !fs.existsSync(path.join(EXT_DIR, 'webview', 'index.js'))) {
     t.skip('Local anthropic.claude-code extension not installed');
@@ -342,13 +397,15 @@ test('patchWebviewCss resolves hashed classes dynamically and restores byte-for-
   assert.throws(() => resolveCssPerfClasses('.foo{color:red}'), /Could not locate/);
 });
 
-test('real Claude Code webview/index.css (and katex-bak if present) patches and restores cleanly', (t) => {
+test('real Claude Code webview/index.css, newLook.css (and katex-bak if present) patch and restore cleanly', (t) => {
   if (!EXT_DIR || !fs.existsSync(path.join(EXT_DIR, 'webview', 'index.css'))) {
     t.skip('Local anthropic.claude-code webview/index.css not found');
     return;
   }
 
   const targets = [path.join(EXT_DIR, 'webview', 'index.css')];
+  const newLook = path.join(EXT_DIR, 'webview', 'newLook.css');
+  if (fs.existsSync(newLook)) targets.push(newLook);
   const katexBak = path.join(EXT_DIR, 'webview', 'index.css.katex-bak');
   if (fs.existsSync(katexBak)) targets.push(katexBak);
 
@@ -360,6 +417,27 @@ test('real Claude Code webview/index.css (and katex-bak if present) patches and 
     const { code: restored, changed } = unpatchWebviewCss(patched);
     assert.equal(changed, true);
     assert.equal(restored, baseline, `Byte-for-byte mismatch for ${path.basename(target)}`);
+  }
+});
+
+test('applyPatchToDir still applies CSS perf patch when JS patching fails', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-ctx-css-fallback-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'webview'));
+    fs.writeFileSync(path.join(tmpDir, 'webview', 'index.js'), 'console.log("unrecognized bundle");', 'utf8');
+    const cssSample = '.messagesContainer_Abc123{display:flex}.turn_Abc123{display:flex}.message_Abc123{padding:4px}\n';
+    fs.writeFileSync(path.join(tmpDir, 'webview', 'index.css'), cssSample, 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'webview', 'newLook.css'), cssSample, 'utf8');
+
+    assert.throws(
+      () => applyPatchToDir(tmpDir, { optimizeLongSessionResize: true }),
+      /Expected at least 1 context indicator callsite/
+    );
+    const status = getPatchStatus(tmpDir);
+    assert.equal(status.patched, false);
+    assert.equal(status.cssPatched, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 

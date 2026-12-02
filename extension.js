@@ -117,7 +117,8 @@ function activate(context) {
         try {
           if (config.enabled) {
             const res = applyPatchToDir(dir, config);
-            log(`${res.status}: ${res.jsPath}${res.cssChanged ? ` + ${res.cssPath}` : ''}`);
+            const cssLog = res.cssChanged ? ` + ${(res.cssPaths || [res.cssPath]).join(', ')}` : '';
+            log(`${res.status}: ${res.jsPath}${cssLog}`);
             if (res.status === 'patched') anyChanged = true;
           } else {
             const res = removePatchFromDir(dir);

@@ -4,7 +4,7 @@ const os = require('os');
 const acorn = require('acorn');
 const { replaceFiles } = require('./patch-files');
 
-const PATCH_VERSION = '1.2.0';
+const PATCH_VERSION = '1.2.1';
 const PATCH_BEGIN = '/* === Claude Code Context Fix Patch';
 const PATCH_END = '/* === End Claude Code Context Fix Patch === */';
 const CSS_PATCH_VERSION = '1.0.0';
@@ -465,11 +465,11 @@ function locateAstTargets(ast, source) {
     }
   });
 
-  if (ariaProps.length !== 1) {
-    throw new Error(`Expected 1 aria-label property in inner component, found ${ariaProps.length}`);
+  if (ariaProps.length === 0) {
+    throw new Error('Expected at least 1 aria-label property in inner component, found 0');
   }
-  if (tipTextProps.length !== 1) {
-    throw new Error(`Expected 1 tooltip text property in inner component, found ${tipTextProps.length}`);
+  if (tipTextProps.length === 0) {
+    throw new Error('Expected at least 1 tooltip text property in inner component, found 0');
   }
 
   return {
@@ -481,8 +481,8 @@ function locateAstTargets(ast, source) {
     gateIf: gateIfs[0],
     innerCall,
     inner,
-    ariaProp: ariaProps[0],
-    tipTextProp: tipTextProps[0],
+    ariaProps,
+    tipTextProps,
   };
 }
 
@@ -583,23 +583,27 @@ function patchWebviewCode(source, config = {}) {
     });
   }
 
-  const origAriaVal = clean.slice(t.ariaProp.value.start, t.ariaProp.value.end);
-  const patchedAriaVal =
-    `(globalThis.__ccCtxFixAria?globalThis.__ccCtxFixAria((${origAriaVal}),${innerUtVar},${innerCwVar}):(${origAriaVal}))`;
-  replacements.push({
-    start: t.ariaProp.value.start,
-    end: t.ariaProp.value.end,
-    replacement: wrapPatch(patchedAriaVal, origAriaVal),
-  });
+  for (const ariaProp of t.ariaProps) {
+    const origAriaVal = clean.slice(ariaProp.value.start, ariaProp.value.end);
+    const patchedAriaVal =
+      `(globalThis.__ccCtxFixAria?globalThis.__ccCtxFixAria((${origAriaVal}),${innerUtVar},${innerCwVar}):(${origAriaVal}))`;
+    replacements.push({
+      start: ariaProp.value.start,
+      end: ariaProp.value.end,
+      replacement: wrapPatch(patchedAriaVal, origAriaVal),
+    });
+  }
 
-  const origTipVal = clean.slice(t.tipTextProp.value.start, t.tipTextProp.value.end);
-  const patchedTipVal =
-    `((${origTipVal})+(globalThis.__ccCtxFixTipSuffix?globalThis.__ccCtxFixTipSuffix(${innerUtVar},${innerCwVar},${innerRwVar}):""))`;
-  replacements.push({
-    start: t.tipTextProp.value.start,
-    end: t.tipTextProp.value.end,
-    replacement: wrapPatch(patchedTipVal, origTipVal),
-  });
+  for (const tipTextProp of t.tipTextProps) {
+    const origTipVal = clean.slice(tipTextProp.value.start, tipTextProp.value.end);
+    const patchedTipVal =
+      `((${origTipVal})+(globalThis.__ccCtxFixTipSuffix?globalThis.__ccCtxFixTipSuffix(${innerUtVar},${innerCwVar},${innerRwVar}):""))`;
+    replacements.push({
+      start: tipTextProp.value.start,
+      end: tipTextProp.value.end,
+      replacement: wrapPatch(patchedTipVal, origTipVal),
+    });
+  }
 
   replacements.sort((a, b) => b.start - a.start || b.end - a.end);
   for (let i = 1; i < replacements.length; i++) {
@@ -759,49 +763,75 @@ function findClaudeCodeExtDirs() {
   return found;
 }
 
+const CSS_TARGET_FILES = ['index.css', 'newLook.css'];
+
+function getCssTargets(extDir) {
+  return CSS_TARGET_FILES
+    .map((name) => path.join(extDir, 'webview', name))
+    .filter((p) => fs.existsSync(p));
+}
+
 function applyPatchToDir(extDir, config = {}) {
   const jsPath = path.join(extDir, 'webview', 'index.js');
   const cssPath = path.join(extDir, 'webview', 'index.css');
+  const cssPaths = getCssTargets(extDir);
   if (!fs.existsSync(jsPath)) {
     throw new Error('Claude Code webview/index.js not found at ' + jsPath);
   }
 
   const pendingWrites = [];
-  const originalJsBuffer = fs.readFileSync(jsPath);
-  const currentJsText = originalJsBuffer.toString('utf8');
-  const nextJsText = patchWebviewCode(currentJsText, config);
-  const jsChanged = nextJsText !== currentJsText;
-  if (jsChanged) {
-    pendingWrites.push({ target: jsPath, body: nextJsText, expected: originalJsBuffer });
+  let jsChanged = false;
+  let jsError = null;
+  try {
+    const originalJsBuffer = fs.readFileSync(jsPath);
+    const currentJsText = originalJsBuffer.toString('utf8');
+    const nextJsText = patchWebviewCode(currentJsText, config);
+    jsChanged = nextJsText !== currentJsText;
+    if (jsChanged) {
+      pendingWrites.push({ target: jsPath, body: nextJsText, expected: originalJsBuffer });
+    }
+  } catch (err) {
+    jsError = err;
   }
 
   let cssChanged = false;
-  if (fs.existsSync(cssPath)) {
-    const originalCssBuffer = fs.readFileSync(cssPath);
-    const currentCssText = originalCssBuffer.toString('utf8');
-    const nextCssText = config.optimizeLongSessionResize
-      ? patchWebviewCss(currentCssText)
-      : unpatchWebviewCss(currentCssText).code;
-    cssChanged = nextCssText !== currentCssText;
-    if (cssChanged) {
-      pendingWrites.push({ target: cssPath, body: nextCssText, expected: originalCssBuffer });
+  let cssError = null;
+  for (const targetCssPath of cssPaths) {
+    try {
+      const originalCssBuffer = fs.readFileSync(targetCssPath);
+      const currentCssText = originalCssBuffer.toString('utf8');
+      const nextCssText = config.optimizeLongSessionResize
+        ? patchWebviewCss(currentCssText)
+        : unpatchWebviewCss(currentCssText).code;
+      if (nextCssText !== currentCssText) {
+        cssChanged = true;
+        pendingWrites.push({ target: targetCssPath, body: nextCssText, expected: originalCssBuffer });
+      }
+    } catch (err) {
+      if (!cssError) cssError = err;
     }
   }
 
-  if (pendingWrites.length === 0) {
-    return { status: 'unchanged', jsPath, cssPath, jsChanged: false, cssChanged: false, version: PATCH_VERSION };
+  if (pendingWrites.length > 0) {
+    replaceFiles(pendingWrites);
   }
-  replaceFiles(pendingWrites);
-  return { status: 'patched', jsPath, cssPath, jsChanged, cssChanged, version: PATCH_VERSION };
+
+  if (jsError) throw jsError;
+  if (cssError) throw cssError;
+
+  if (pendingWrites.length === 0) {
+    return { status: 'unchanged', jsPath, cssPath, cssPaths, jsChanged: false, cssChanged: false, version: PATCH_VERSION };
+  }
+  return { status: 'patched', jsPath, cssPath, cssPaths, jsChanged, cssChanged, version: PATCH_VERSION };
 }
 
 function removePatchFromDir(extDir) {
   const jsPath = path.join(extDir, 'webview', 'index.js');
   const cssPath = path.join(extDir, 'webview', 'index.css');
+  const cssPaths = getCssTargets(extDir);
   const hasJs = fs.existsSync(jsPath);
-  const hasCss = fs.existsSync(cssPath);
-  if (!hasJs && !hasCss) {
-    return { status: 'missing', jsPath, cssPath };
+  if (!hasJs && cssPaths.length === 0) {
+    return { status: 'missing', jsPath, cssPath, cssPaths };
   }
 
   const pendingWrites = [];
@@ -814,25 +844,26 @@ function removePatchFromDir(extDir) {
       pendingWrites.push({ target: jsPath, body: restoredJs, expected: originalJsBuffer });
     }
   }
-  if (hasCss) {
-    const originalCssBuffer = fs.readFileSync(cssPath);
+  for (const targetCssPath of cssPaths) {
+    const originalCssBuffer = fs.readFileSync(targetCssPath);
     const currentCssText = originalCssBuffer.toString('utf8');
     const { code: restoredCss, changed } = unpatchWebviewCss(currentCssText);
     if (changed) {
-      pendingWrites.push({ target: cssPath, body: restoredCss, expected: originalCssBuffer });
+      pendingWrites.push({ target: targetCssPath, body: restoredCss, expected: originalCssBuffer });
     }
   }
 
   if (pendingWrites.length === 0) {
-    return { status: 'clean', jsPath, cssPath };
+    return { status: 'clean', jsPath, cssPath, cssPaths };
   }
   replaceFiles(pendingWrites);
-  return { status: 'restored', jsPath, cssPath };
+  return { status: 'restored', jsPath, cssPath, cssPaths };
 }
 
 function getPatchStatus(extDir) {
   const jsPath = path.join(extDir, 'webview', 'index.js');
   const cssPath = path.join(extDir, 'webview', 'index.css');
+  const cssPaths = getCssTargets(extDir);
   if (!fs.existsSync(jsPath)) {
     return {
       exists: false,
@@ -843,21 +874,24 @@ function getPatchStatus(extDir) {
       cssVersion: null,
       jsPath,
       cssPath,
+      cssPaths,
     };
   }
   const text = fs.readFileSync(jsPath, 'utf8');
   const version = getPatchVersion(text);
-  const cssText = fs.existsSync(cssPath) ? fs.readFileSync(cssPath, 'utf8') : '';
-  const cssVersion = cssText ? getCssPatchVersion(cssText) : null;
+  const cssVersions = cssPaths.map((p) => getCssPatchVersion(fs.readFileSync(p, 'utf8')));
+  const cssVersion = cssVersions.find((v) => v !== null) ?? null;
+  const cssPatched = cssPaths.length > 0 && cssVersions.every((v) => v !== null);
   return {
     exists: true,
     patched: version !== null,
     version,
     hasKatex: text.includes('/* === KaTeX LaTeX Rendering Patch === */'),
-    cssPatched: cssVersion !== null,
+    cssPatched,
     cssVersion,
     jsPath,
     cssPath,
+    cssPaths,
   };
 }
 
